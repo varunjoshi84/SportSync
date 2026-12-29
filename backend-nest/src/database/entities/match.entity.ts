@@ -5,9 +5,13 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   OneToMany,
+  ManyToOne,
+  JoinColumn,
 } from 'typeorm';
 import { Player } from './player.entity';
 import { Favorite } from './favorite.entity';
+import { Tournament } from './tournament.entity';
+import { Venue } from './venue.entity';
 
 export enum MatchSport {
   CRICKET = 'cricket',
@@ -87,6 +91,26 @@ export class Match {
 
   @Column({ type: 'int', default: 50 })
   team2_possession: number;
+
+  @Column({ type: 'int', nullable: true })
+  tournament_id: number | null;
+
+  @ManyToOne(() => Tournament, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'tournament_id' })
+  tournament: Tournament | null;
+
+  @Column({ type: 'int', nullable: true })
+  venue_id: number | null;
+
+  @ManyToOne(() => Venue, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'venue_id' })
+  venue_ref: Venue | null;
+
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  format: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  overs_limit: number | null;
 
   @CreateDateColumn({ type: 'timestamp' })
   created_at: Date;

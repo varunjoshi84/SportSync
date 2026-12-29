@@ -1,19 +1,51 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+  Optional,
+} from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { Player } from '../database/entities/player.entity';
 import { Match } from '../database/entities/match.entity';
+import { MatchEvent } from '../database/entities/match-event.entity';
 import { CreatePlayerDto, UpdatePlayerScoreDto } from './dto/create-player.dto';
 import { BatchCreatePlayersDto } from './dto/batch-players.dto';
+import { ScoresGateway } from '../realtime/scores.gateway';
 
 @Injectable()
 export class PlayersService {
   constructor(
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
     @InjectRepository(Player)
     private readonly playerRepository: Repository<Player>,
     @InjectRepository(Match)
     private readonly matchRepository: Repository<Match>,
+    @Optional()
+    private readonly scoresGateway?: ScoresGateway,
   ) {}
+
+  private async lockMatchInTx(manager: EntityManager, matchId: number): Promise<Match> {
+    const match = await manager
+      .getRepository(Match)
+      .createQueryBuilder('m')
+      .setLock('pessimistic_write')
+      .where('m.id = :id', { id: matchId })
+      .getOne();
+
+    if (!match) {
+      throw new NotFoundException(`Match with ID ${matchId} not found`);
+    }
+    return match;
+  }
+
+  private async isEventDrivenInTx(manager: EntityManager, matchId: number): Promise<boolean> {
+    const count = await manager.getRepository(MatchEvent).count({
+      where: { match_id: matchId },
+    });
+    return count > 0;
+  }
 
   async getPlayersByMatch(matchId: number, team?: string) {
     const match = await this.matchRepository.findOne({ where: { id: matchId } });
@@ -21,7 +53,7 @@ export class PlayersService {
       throw new NotFoundException(`Match ${matchId} not found`);
     }
 
-    const where: any = { match_id: matchId };
+    const where: Record<string, unknown> = { match_id: matchId };
     if (team) {
       where.team = team;
     }
@@ -41,33 +73,44 @@ export class PlayersService {
   }
 
   async addPlayer(dto: CreatePlayerDto) {
-    const match = await this.matchRepository.findOne({
-      where: { id: dto.match_id },
-    });
-    if (!match) {
-      throw new NotFoundException(`Match with ID ${dto.match_id} not found`);
-    }
+    const { savedPlayer, updatedMatch } = await this.dataSource.transaction(async (manager) => {
+      const match = await this.lockMatchInTx(manager, dto.match_id);
+      const isEventDriven = await this.isEventDrivenInTx(manager, match.id);
 
-    const player = this.playerRepository.create({
-      match_id: dto.match_id,
-      team: dto.team,
-      name: dto.name,
-      role: dto.role || 'Player',
-      score: dto.score || 0,
-      sport: dto.sport || match.sport,
-    });
-
-    const savedPlayer = await this.playerRepository.save(player);
-
-    // If score > 0, update match score
-    if (savedPlayer.score > 0) {
-      if (dto.team === match.team1) {
-        match.team1_score = (match.team1_score || 0) + savedPlayer.score;
-        await this.matchRepository.save(match);
-      } else if (dto.team === match.team2) {
-        match.team2_score = (match.team2_score || 0) + savedPlayer.score;
-        await this.matchRepository.save(match);
+      if (isEventDriven && (dto.score || 0) > 0) {
+        throw new ConflictException(
+          'This match uses event-driven scoring. Add players with score 0 and record runs/goals via match events.',
+        );
       }
+
+      const playerRepo = manager.getRepository(Player);
+      const player = playerRepo.create({
+        match_id: dto.match_id,
+        team: dto.team,
+        name: dto.name,
+        role: dto.role || 'Player',
+        score: dto.score || 0,
+        sport: dto.sport || match.sport,
+      });
+
+      const saved = await playerRepo.save(player);
+      let savedMatch: Match | null = null;
+
+      if (!isEventDriven && saved.score > 0) {
+        if (dto.team === match.team1) {
+          match.team1_score = (match.team1_score || 0) + saved.score;
+          savedMatch = await manager.getRepository(Match).save(match);
+        } else if (dto.team === match.team2) {
+          match.team2_score = (match.team2_score || 0) + saved.score;
+          savedMatch = await manager.getRepository(Match).save(match);
+        }
+      }
+
+      return { savedPlayer: saved, updatedMatch: savedMatch };
+    });
+
+    if (updatedMatch) {
+      this.scoresGateway?.emitMatchUpdate(updatedMatch);
     }
 
     return {
@@ -78,29 +121,47 @@ export class PlayersService {
   }
 
   async updatePlayerScore(id: number, dto: UpdatePlayerScoreDto) {
-    const player = await this.playerRepository.findOne({ where: { id } });
-    if (!player) {
-      throw new NotFoundException(`Player with ID ${id} not found`);
-    }
+    const { player, updatedMatch } = await this.dataSource.transaction(async (manager) => {
+      const existingPlayer = await manager.getRepository(Player).findOne({ where: { id } });
+      if (!existingPlayer) {
+        throw new NotFoundException(`Player with ID ${id} not found`);
+      }
 
-    const scoreDifference = dto.score - (player.score || 0);
-    player.score = dto.score;
-    await this.playerRepository.save(player);
+      // Lock the match row first so concurrent updates serialize cleanly
+      const match = await this.lockMatchInTx(manager, existingPlayer.match_id);
+      const isEventDriven = await this.isEventDrivenInTx(manager, match.id);
+      if (isEventDriven) {
+        throw new ConflictException(
+          'This match uses event-driven scoring. Player stats are derived from match events and cannot be edited via PUT /players/:id/score.',
+        );
+      }
 
-    // If score difference is non-zero, adjust match total
-    if (scoreDifference !== 0) {
-      const match = await this.matchRepository.findOne({
-        where: { id: player.match_id },
-      });
-      if (match) {
-        if (player.team === match.team1) {
+      // Re-read player after acquiring match lock to compute exact score differential
+      const lockedPlayer = await manager.getRepository(Player).findOne({ where: { id } });
+      if (!lockedPlayer) {
+        throw new NotFoundException(`Player with ID ${id} not found`);
+      }
+
+      const scoreDifference = dto.score - (lockedPlayer.score || 0);
+      lockedPlayer.score = dto.score;
+      const savedPlayer = await manager.getRepository(Player).save(lockedPlayer);
+
+      let savedMatch: Match | null = null;
+      if (scoreDifference !== 0) {
+        if (savedPlayer.team === match.team1) {
           match.team1_score = Math.max(0, (match.team1_score || 0) + scoreDifference);
-          await this.matchRepository.save(match);
-        } else if (player.team === match.team2) {
+          savedMatch = await manager.getRepository(Match).save(match);
+        } else if (savedPlayer.team === match.team2) {
           match.team2_score = Math.max(0, (match.team2_score || 0) + scoreDifference);
-          await this.matchRepository.save(match);
+          savedMatch = await manager.getRepository(Match).save(match);
         }
       }
+
+      return { player: savedPlayer, updatedMatch: savedMatch };
+    });
+
+    if (updatedMatch) {
+      this.scoresGateway?.emitMatchUpdate(updatedMatch);
     }
 
     return {
@@ -111,31 +172,40 @@ export class PlayersService {
   }
 
   async deletePlayer(id: number) {
-    const player = await this.playerRepository.findOne({ where: { id } });
-    if (!player) {
-      throw new NotFoundException(`Player with ID ${id} not found`);
-    }
+    const updatedMatch = await this.dataSource.transaction(async (manager) => {
+      const existingPlayer = await manager.getRepository(Player).findOne({ where: { id } });
+      if (!existingPlayer) {
+        throw new NotFoundException(`Player with ID ${id} not found`);
+      }
 
-    const scoreToDeduct = player.score || 0;
-    const matchId = player.match_id;
-    const team = player.team;
+      const match = await this.lockMatchInTx(manager, existingPlayer.match_id);
+      const isEventDriven = await this.isEventDrivenInTx(manager, match.id);
 
-    await this.playerRepository.remove(player);
+      const lockedPlayer = await manager.getRepository(Player).findOne({ where: { id } });
+      if (!lockedPlayer) {
+        throw new NotFoundException(`Player with ID ${id} not found`);
+      }
 
-    // If deleted player had score, deduct from match total
-    if (scoreToDeduct > 0) {
-      const match = await this.matchRepository.findOne({
-        where: { id: matchId },
-      });
-      if (match) {
+      const scoreToDeduct = lockedPlayer.score || 0;
+      const team = lockedPlayer.team;
+
+      await manager.getRepository(Player).remove(lockedPlayer);
+
+      if (!isEventDriven && scoreToDeduct > 0) {
         if (team === match.team1) {
           match.team1_score = Math.max(0, (match.team1_score || 0) - scoreToDeduct);
-          await this.matchRepository.save(match);
+          return manager.getRepository(Match).save(match);
         } else if (team === match.team2) {
           match.team2_score = Math.max(0, (match.team2_score || 0) - scoreToDeduct);
-          await this.matchRepository.save(match);
+          return manager.getRepository(Match).save(match);
         }
       }
+
+      return null;
+    });
+
+    if (updatedMatch) {
+      this.scoresGateway?.emitMatchUpdate(updatedMatch);
     }
 
     return {
@@ -145,54 +215,53 @@ export class PlayersService {
   }
 
   async batchCreatePlayers(dto: BatchCreatePlayersDto) {
-    const match = await this.matchRepository.findOne({
-      where: { id: dto.match_id },
+    const { createdPlayers, updatedMatch } = await this.dataSource.transaction(async (manager) => {
+      const match = await this.lockMatchInTx(manager, dto.match_id);
+      const isEventDriven = await this.isEventDrivenInTx(manager, match.id);
+
+      const playerRepo = manager.getRepository(Player);
+      const created: Player[] = [];
+
+      const createSide = async (
+        teamData: { name: string; players: Array<{ name: string; role: string; score?: number }> } | undefined,
+        side: 'team1' | 'team2',
+      ) => {
+        if (!teamData?.players || !Array.isArray(teamData.players)) return;
+        for (const p of teamData.players) {
+          const score = p.score || 0;
+          if (isEventDriven && score > 0) {
+            throw new ConflictException(
+              'This match uses event-driven scoring. Batch-created players must have score 0.',
+            );
+          }
+          const player = playerRepo.create({
+            match_id: match.id,
+            team: teamData.name,
+            name: p.name,
+            role: p.role,
+            score,
+            sport: dto.sport,
+          });
+          const saved = await playerRepo.save(player);
+          created.push(saved);
+          if (!isEventDriven && saved.score > 0) {
+            if (side === 'team1') {
+              match.team1_score = (match.team1_score || 0) + saved.score;
+            } else {
+              match.team2_score = (match.team2_score || 0) + saved.score;
+            }
+          }
+        }
+      };
+
+      await createSide(dto.team1, 'team1');
+      await createSide(dto.team2, 'team2');
+
+      const savedMatch = await manager.getRepository(Match).save(match);
+      return { createdPlayers: created, updatedMatch: savedMatch };
     });
-    if (!match) {
-      throw new NotFoundException(`Match ${dto.match_id} not found`);
-    }
 
-    const createdPlayers: Player[] = [];
-
-    // Team 1 players
-    if (dto.team1?.players && Array.isArray(dto.team1.players)) {
-      for (const p of dto.team1.players) {
-        const player = this.playerRepository.create({
-          match_id: match.id,
-          team: dto.team1.name,
-          name: p.name,
-          role: p.role,
-          score: p.score || 0,
-          sport: dto.sport,
-        });
-        const saved = await this.playerRepository.save(player);
-        createdPlayers.push(saved);
-        if (saved.score > 0) {
-          match.team1_score = (match.team1_score || 0) + saved.score;
-        }
-      }
-    }
-
-    // Team 2 players
-    if (dto.team2?.players && Array.isArray(dto.team2.players)) {
-      for (const p of dto.team2.players) {
-        const player = this.playerRepository.create({
-          match_id: match.id,
-          team: dto.team2.name,
-          name: p.name,
-          role: p.role,
-          score: p.score || 0,
-          sport: dto.sport,
-        });
-        const saved = await this.playerRepository.save(player);
-        createdPlayers.push(saved);
-        if (saved.score > 0) {
-          match.team2_score = (match.team2_score || 0) + saved.score;
-        }
-      }
-    }
-
-    await this.matchRepository.save(match);
+    this.scoresGateway?.emitMatchUpdate(updatedMatch);
 
     return {
       success: true,

@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { MatchCard } from '../components/MatchCard';
 import api from '../services/api';
+import { getScoresSocket } from '../services/socket';
 import '../styles/matches.css';
 
 export const LiveScores = () => {
@@ -10,8 +11,9 @@ export const LiveScores = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState(new Date());
+  const [socketConnected, setSocketConnected] = useState(false);
 
-  const fetchLiveScores = async (sport, isSilent = false) => {
+  const fetchLiveScores = useCallback(async (sport, isSilent = false) => {
     try {
       if (!isSilent) setLoading(true);
       else setRefreshing(true);
@@ -26,17 +28,62 @@ export const LiveScores = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchLiveScores(sportFilter);
+  }, [sportFilter, fetchLiveScores]);
 
-    // Auto-refresh live scores every 15 seconds
-    const interval = setInterval(() => {
-      fetchLiveScores(sportFilter, true);
-    }, 15000);
+  useEffect(() => {
+    const socket = getScoresSocket();
 
-    return () => clearInterval(interval);
+    const joinLive = () => {
+      setSocketConnected(true);
+      socket.emit('subscribe:live');
+    };
+
+    const handleDisconnect = () => {
+      setSocketConnected(false);
+    };
+
+    const handleScoreUpdate = (payload) => {
+      const updated = payload?.match;
+      if (!updated || !updated.id) return;
+
+      setLastRefreshed(new Date());
+      setMatches((prev) => {
+        const matchesSport = sportFilter === 'all' || updated.sport === sportFilter;
+        const isLive = updated.status === 'live';
+        const idx = prev.findIndex((m) => m.id === updated.id);
+
+        if (!isLive || !matchesSport) {
+          return idx >= 0 ? prev.filter((m) => m.id !== updated.id) : prev;
+        }
+
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...updated };
+          return next;
+        }
+
+        return [updated, ...prev];
+      });
+    };
+
+    if (socket.connected) {
+      joinLive();
+    }
+
+    socket.on('connect', joinLive);
+    socket.on('disconnect', handleDisconnect);
+    socket.on('score:update', handleScoreUpdate);
+
+    return () => {
+      socket.off('connect', joinLive);
+      socket.off('disconnect', handleDisconnect);
+      socket.off('score:update', handleScoreUpdate);
+      socket.emit('unsubscribe:live');
+    };
   }, [sportFilter]);
 
   return (
@@ -44,8 +91,28 @@ export const LiveScores = () => {
       <div className="section-header-row" style={{ marginBottom: '32px' }}>
         <div>
           <h1 className="matches-page-title" style={{ margin: 0 }}>All Live Scores</h1>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>
-            Auto-refreshes every 15s · Last updated: {lastRefreshed.toLocaleTimeString()}
+          <p
+            style={{
+              color: 'var(--text-muted)',
+              fontSize: '0.85rem',
+              marginTop: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            {socketConnected ? (
+              <>
+                <Wifi size={14} style={{ color: 'var(--accent-green)' }} />
+                <span>Real-time WebSocket connected</span>
+              </>
+            ) : (
+              <>
+                <WifiOff size={14} style={{ color: 'var(--accent-yellow)' }} />
+                <span>Connecting to live stream...</span>
+              </>
+            )}
+            <span>· Last updated: {lastRefreshed.toLocaleTimeString()}</span>
           </p>
         </div>
 

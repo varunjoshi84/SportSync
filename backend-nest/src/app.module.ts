@@ -11,6 +11,8 @@ import { NewsModule } from './news/news.module';
 import { FeedbackModule } from './feedback/feedback.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { MailModule } from './mail/mail.module';
+import { EventsModule } from './events/events.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 @Module({
   imports: [
@@ -28,6 +30,8 @@ import { MailModule } from './mail/mail.module';
     FeedbackModule,
     SubscriptionsModule,
     MailModule,
+    RealtimeModule,
+    EventsModule,
   ],
 })
 export class AppModule {}

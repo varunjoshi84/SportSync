@@ -4,21 +4,33 @@ import * as nodemailer from 'nodemailer';
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
-  private transporter: nodemailer.Transporter;
+  private transporter: nodemailer.Transporter | null = null;
 
   constructor() {
-    this.transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST || 'smtp.gmail.com',
-      port: parseInt(process.env.SMTP_PORT, 10) || 587,
-      secure: false,
-      auth: {
-        user: process.env.SMTP_USER || 'joshivarun266@gmail.com',
-        pass: process.env.SMTP_PASS || 'cvdy gcfj deal qwps',
-      },
-    });
+    const user = process.env.SMTP_USER;
+    const pass = process.env.SMTP_PASS;
+
+    if (user && pass) {
+      this.transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST || 'smtp.gmail.com',
+        port: parseInt(process.env.SMTP_PORT, 10) || 587,
+        secure: false,
+        auth: {
+          user,
+          pass,
+        },
+      });
+    } else {
+      this.logger.warn('SMTP_USER or SMTP_PASS not configured; email sending is disabled.');
+    }
   }
 
   async sendEmail(to: string, subject: string, html: string): Promise<boolean> {
+    if (!this.transporter) {
+      this.logger.warn(`Skipping email to ${to}: SMTP is not configured.`);
+      return false;
+    }
+
     try {
       const from = process.env.SMTP_FROM || 'SportSync <noreply@sportsync.com>';
       await this.transporter.sendMail({

@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "strictNullChecks": true,
+    "noImplicitAny": true,
+    "strictBindCallApply": true,
+    "strictFunctionTypes": true,
+    "strictPropertyInitialization": false,
+    "noImplicitThis": true,
+    "alwaysStrict": true
+  },
+  "include": [
+    "src/events/**/*.ts",
+    "src/realtime/**/*.ts",
+    "src/database/entities/tournament.entity.ts",
+    "src/database/entities/venue.entity.ts",
+    "src/database/entities/match-official.entity.ts",
+    "src/database/entities/match-squad.entity.ts",
+    "src/database/entities/match-toss.entity.ts",
+    "src/database/entities/innings.entity.ts",
+    "src/database/entities/match-event.entity.ts",
+    "src/database/entities/match-lock.entity.ts",
+    "src/database/data-source.ts",
+    "src/database/scripts/baseline-events.ts"
+  ]
+}

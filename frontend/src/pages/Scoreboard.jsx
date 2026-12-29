@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ArrowLeft, MapPin, Clock } from 'lucide-react';
 import api from '../services/api';
+import { getScoresSocket } from '../services/socket';
 import '../styles/scoreboard.css';
 
 export const Scoreboard = () => {
@@ -33,6 +34,34 @@ export const Scoreboard = () => {
     fetchMatchDetails();
   }, [id]);
 
+  useEffect(() => {
+    const matchId = Number(id);
+    if (!Number.isInteger(matchId) || matchId <= 0) return;
+
+    const socket = getScoresSocket();
+    const joinMatch = () => {
+      socket.emit('subscribe:match', { matchId });
+    };
+
+    const handleScoreUpdate = (payload) => {
+      if (Number(payload?.matchId) !== matchId || !payload?.match) return;
+      setMatch((prev) => (prev ? { ...prev, ...payload.match } : prev));
+    };
+
+    if (socket.connected) {
+      joinMatch();
+    }
+
+    socket.on('connect', joinMatch);
+    socket.on('score:update', handleScoreUpdate);
+
+    return () => {
+      socket.off('connect', joinMatch);
+      socket.off('score:update', handleScoreUpdate);
+      socket.emit('unsubscribe:match', { matchId });
+    };
+  }, [id]);
+
   const handleUpdatePlayerScore = async (e) => {
     e.preventDefault();
     if (!selectedPlayerId || updateScoreValue === '') return;
@@ -46,7 +75,10 @@ export const Scoreboard = () => {
       // Reload match details
       fetchMatchDetails();
     } catch (err) {
-      setScoreUpdateMsg({ type: 'error', text: 'Failed to update player score.' });
+      setScoreUpdateMsg({
+        type: 'error',
+        text: err?.response?.data?.message || 'Failed to update player score.',
+      });
     }
   };
 
