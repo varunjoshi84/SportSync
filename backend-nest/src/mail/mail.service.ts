@@ -1,6 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -13,7 +22,7 @@ export class MailService {
     if (user && pass) {
       this.transporter = nodemailer.createTransport({
         host: process.env.SMTP_HOST || 'smtp.gmail.com',
-        port: parseInt(process.env.SMTP_PORT, 10) || 587,
+        port: parseInt(process.env.SMTP_PORT || '587', 10) || 587,
         secure: false,
         auth: {
           user,
@@ -41,7 +50,8 @@ export class MailService {
       });
       return true;
     } catch (error) {
-      this.logger.warn(`Could not dispatch email to ${to}: ${error.message}`);
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Could not dispatch email to ${to}: ${msg}`);
       return false;
     }
   }
@@ -52,15 +62,18 @@ export class MailService {
     subject: string,
     message: string,
   ): Promise<boolean> {
+    const safeName = escapeHtml(name);
+    const safeSubject = escapeHtml(subject);
+    const safeMessage = escapeHtml(message).replace(/\r?\n/g, '<br>');
     const emailSubject = 'Thank you for your feedback - SportSync';
     const body = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;">
         <h2 style="color: #dc2626;">Thank you for your valuable feedback!</h2>
-        <p>Dear ${name},</p>
-        <p>We have received your feedback regarding <strong>${subject}</strong> and appreciate you taking the time to share your thoughts with us.</p>
+        <p>Dear ${safeName},</p>
+        <p>We have received your feedback regarding <strong>${safeSubject}</strong> and appreciate you taking the time to share your thoughts with us.</p>
         <p>Your message:</p>
         <div style="background-color: #f3f4f6; padding: 15px; border-radius: 5px; margin: 15px 0;">
-          ${message}
+          ${safeMessage}
         </div>
         <p>We will review your feedback and get back to you if necessary.</p>
         <p>Best regards,<br>The SportSync Team</p>

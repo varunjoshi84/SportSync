@@ -22,10 +22,18 @@ const dataSource = new DataSource({
   database: process.env.DB_DATABASE || 'sport_sync',
   entities: [User, Match, Player, Favorite, News, Feedback, Subscription],
   ssl: isSsl ? { rejectUnauthorized: false } : false,
-  synchronize: true,
+  synchronize: false,
 });
 
 async function seed() {
+  const rawAdminPassword = process.env.SEED_ADMIN_PASSWORD?.trim();
+  const rawUserPassword = process.env.SEED_USER_PASSWORD?.trim();
+  if (!rawAdminPassword) {
+    throw new Error(
+      'SEED_ADMIN_PASSWORD environment variable is required to run seed.ts (never hardcode default passwords).',
+    );
+  }
+
   await dataSource.initialize();
   console.log('Database connected for seeding...');
 
@@ -37,13 +45,14 @@ async function seed() {
   const subRepo = dataSource.getRepository(Subscription);
 
   // 1. Seed Users
-  const adminPassword = await bcrypt.hash('admin123', 10);
-  const userPassword = await bcrypt.hash('password123', 10);
+  const adminPassword = await bcrypt.hash(rawAdminPassword, 10);
+  const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim() || 'admin@sportsync.com';
+  const adminUsername = process.env.SEED_ADMIN_USERNAME?.trim() || 'admin';
 
-  const initialUsers = [
+  const initialUsers: Array<Partial<User>> = [
     {
-      username: 'admin',
-      email: 'admin@sportsync.com',
+      username: adminUsername,
+      email: adminEmail,
       password: adminPassword,
       role: UserRole.ADMIN,
       account_type: UserRole.ADMIN,
@@ -51,45 +60,33 @@ async function seed() {
       favorite_sport: 'Football',
       favorite_team: 'Manchester United',
     },
-    {
-      username: 'varunpndey',
-      email: 'varunpndey@outlook.com',
-      password: adminPassword,
-      role: UserRole.ADMIN,
-      account_type: UserRole.ADMIN,
-      is_verified: true,
-      favorite_sport: 'Cricket',
-      favorite_team: 'India',
-    },
-    {
-      username: 'varunjoshi',
-      email: 'varunjoshi@gmail.com',
-      password: adminPassword,
-      role: UserRole.ADMIN,
-      account_type: UserRole.ADMIN,
-      is_verified: true,
-    },
-    {
-      username: 'testuser',
-      email: 'test@example.com',
-      password: userPassword,
-      role: UserRole.USER,
-      account_type: UserRole.USER,
-      is_verified: true,
-      favorite_sport: 'Cricket',
-      favorite_team: 'India',
-    },
-    {
-      username: 'john_doe',
-      email: 'john@example.com',
-      password: userPassword,
-      role: UserRole.USER,
-      account_type: UserRole.USER,
-      is_verified: true,
-      favorite_sport: 'Football',
-      favorite_team: 'Real Madrid',
-    },
   ];
+
+  if (rawUserPassword) {
+    const userPassword = await bcrypt.hash(rawUserPassword, 10);
+    initialUsers.push(
+      {
+        username: 'testuser',
+        email: 'test@example.com',
+        password: userPassword,
+        role: UserRole.USER,
+        account_type: UserRole.USER,
+        is_verified: true,
+        favorite_sport: 'Cricket',
+        favorite_team: 'India',
+      },
+      {
+        username: 'john_doe',
+        email: 'john@example.com',
+        password: userPassword,
+        role: UserRole.USER,
+        account_type: UserRole.USER,
+        is_verified: true,
+        favorite_sport: 'Football',
+        favorite_team: 'Real Madrid',
+      },
+    );
+  }
 
   for (const u of initialUsers) {
     const exists = await userRepo.findOne({ where: { email: u.email } });

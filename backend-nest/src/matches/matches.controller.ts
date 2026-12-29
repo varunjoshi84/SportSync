@@ -1,15 +1,4 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  ParseIntPipe,
-} from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, ParseIntPipe, } from '@nestjs/common';
 import { MatchesService } from './matches.service';
 import { MatchSport, MatchStatus } from '../database/entities/match.entity';
 import { CreateMatchDto } from './dto/create-match.dto';
@@ -22,7 +11,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 
 @Controller('matches')
 export class MatchesController {
-  constructor(private readonly matchesService: MatchesService) {}
+  constructor(private readonly matchesService: MatchesService) { }
 
   @UseGuards(OptionalJwtAuthGuard)
   @Get()
